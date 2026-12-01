@@ -3,7 +3,23 @@ name: Build and Publish CNPG + Apache AGE images
 on:
   push:
     branches: [ main ]
+    # A README/LICENCE edit does not change an image, but without a filter every
+    # push to main rebuilt all matrix rows: that moved every canonical tag to new
+    # digests within minutes (the final stage apt-upgrades Debian, so each build is
+    # a new digest) and made a digest or immutable-tag pin meaningless. Ignore
+    # docs only — a matrix/build change in THIS file must still rebuild.
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - 'NOTICE'
   workflow_dispatch:
+  # The apt upgrade in the final stage exists so an image does not sit on known
+  # base-OS CVEs between upstream CloudNativePG base rebuilds. With docs no longer
+  # triggering a rebuild, that refresh needs its own cadence: this scheduled run is
+  # the only thing that moves the canonical tags when no Dockerfile changed, so the
+  # move is predictable (weekly) instead of following whatever was committed.
+  schedule:
+    - cron: '0 3 * * 1'
 
 permissions:
   contents: read
