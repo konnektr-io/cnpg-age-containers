@@ -83,7 +83,54 @@ Run the update per database that has pgvector (for the Konnektr Graph: the
 application database), as the owner of the extension — the bootstrap superuser
 (`postgres`), not the application user.
 
+### Upgrading the AGE extension after a `pg_upgrade`
 
+`pg_upgrade` copies `pg_extension` rows verbatim, so a database keeps the `age`
+**extversion** it was created with while the image now carries a newer AGE
+library. PostgreSQL does not guess: unless the image ships AGE's *update-path*
+scripts (`age--<from>--<to>.sql`), reaching the image's version fails:
+
+```
+ERROR:  extension "age" has no update path from version "1.6.0" to version "1.8.0"
+```
+
+Every image therefore installs the update deltas its AGE release branch
+publishes, next to `age.control` and the branch's own install script:
+
+| Image row  | Update-path scripts shipped                        |
+| ---------- | -------------------------------------------------- |
+| `16-1.5.0` | — (upstream publishes none on `release/PG16/1.5.0`) |
+| `16-1.6.0` | `age--1.5.0--1.6.0.sql`                            |
+| `17-1.6.0` | — (upstream publishes none on `release/PG17/1.6.0`) |
+| `18-1.7.0` | — (upstream publishes none on `release/PG18/1.7.0`) |
+| `18-1.8.0` | `age--1.6.0--1.7.0.sql`, `age--1.7.0--1.8.0.sql`   |
+
+A `1.6.0` database moved onto `18-1.8.0` therefore upgrades in one statement —
+PostgreSQL walks `1.6.0 → 1.7.0 → 1.8.0` inside a single transaction:
+
+```sql
+-- as the extension owner (the superuser), per database that has AGE
+SELECT extversion FROM pg_extension WHERE extname = 'age';   -- 1.6.0
+ALTER EXTENSION age UPDATE TO '1.8.0';
+```
+
+`age--1.7.0--1.8.0.sql` also creates AGE's own post-upgrade helpers, which are
+the supported way to remap the OIDs that `pg_upgrade` reassigns:
+
+```sql
+SELECT ag_catalog.age_finish_pg_upgrade();
+```
+
+Run that after the `ALTER EXTENSION`, before relying on any graph: the graph
+catalog stores `ag_graph.namespace` as an OID and Cypher reads that OID
+directly. CNPG's own post-upgrade hook (`psql -f $PGDATA/update_extensions.sql`)
+runs `ALTER EXTENSION ... UPDATE` for every extension in the database, so it
+moves `age` along the same path — the deltas only have to be present, which the
+build-time assertion in the Dockerfiles now guarantees.
+
+Where upstream ships no delta for a row (`16-1.5.0`, `17-1.6.0`, `18-1.7.0`),
+there is no cross-version path on that image by construction; cross-major AGE
+upgrades go through `18-1.8.0`, which carries the whole `1.6.0 → 1.8.0` chain.
 
 ## Image tags
 
@@ -98,10 +145,20 @@ Current build matrix (see workflow in `.github/workflows/build.yml`):
 | 18         | 1.7.0          | `standard-trixie`                      |
 | 18         | 1.8.0          | `standard-trixie`                      |
 
-Each row publishes two tag forms:
+Each row publishes three tag forms:
 
 - `ghcr.io/<owner>/age:<pg_major>-<age_version>-<variant>` — fully qualified
 - `ghcr.io/<owner>/age:<pg_major>-<age_version>` — short tag (only for `standard-trixie`)
+- `ghcr.io/<owner>/age:<pg_major>-<age_version>-<variant>-<short-sha>` — **immutable**,
+  built from the source revision (`sha` tag type, short form)
+
+The canonical tags are re-pushed by every build of `main`, so they always point
+at the newest image for that row. The sha-suffixed tag never moves: pin it when
+an image has to be rolled out deliberately (e.g. the AGE update-path fix) and
+you want a handle that a later rebuild cannot repoint. The same three forms are
+published for `age-pgvector`, `age-pgvector-timescale` (variant-qualified) and
+`age-pgvector-postgis`, `age-pgvector-postgis-timescale` (no variant, so
+`<pg_major>-<age_version>-<short-sha>`).
 
 Example for **age** (same pattern for **age-pgvector**):
 

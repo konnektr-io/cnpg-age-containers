@@ -1,0 +1,54 @@
+name: Verify image contents
+
+# The publish workflow (.github/workflows/build.yml) only runs on pushes to
+# main / manual dispatch and pushes tags, so a PR had no build check at all.
+# This builds the base Dockerfile once and asserts what the image actually
+# carries — the AGE extension files, including the update-path scripts a
+# pg_upgrade'd database needs.
+#
+# One Dockerfile is enough: the AGE copy hunk is identical in all five, and the
+# Dockerfiles assert their own contents at build time. This job proves the
+# build still runs and that the resulting image is the one we describe.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build 18-1.8.0 and check AGE extension files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build age:18-1.8.0-standard-trixie
+        run: |
+          docker build \
+            --build-arg PG_MAJOR=18 \
+            --build-arg AGE_VERSION=1.8.0 \
+            --build-arg CNPG_VARIANT=standard-trixie \
+            -t age:18-1.8.0-standard-trixie .
+
+      - name: Assert the AGE update path ships in the image
+        run: |
+          set -eux
+          img=age:18-1.8.0-standard-trixie
+          ext=/usr/share/postgresql/18/extension
+          docker run --rm --entrypoint sh "$img" -c "ls -l $ext/age*"
+          local_files=$(mktemp)
+          docker run --rm --entrypoint sh "$img" -c "echo $ext/age--*--*.sql" | tr ' ' '\n' > "$local_files"
+          cat "$local_files"
+          for want in age--1.6.0--1.7.0.sql age--1.7.0--1.8.0.sql; do
+            grep -qx "$ext/$want" "$local_files" || { echo "missing update-path script: $want"; exit 1; }
+          done
+          if grep -q 'y\.y\.y' "$local_files"; then
+            echo "the y.y.y placeholder template must not ship"; exit 1
+          fi
+          # The chain is what ALTER EXTENSION age UPDATE walks, so check the
+          # versions line up: 1.6.0 -> 1.7.0 -> 1.8.0.
+          docker run --rm --entrypoint sh "$img" -c \
+            "grep -qx \"default_version = '1.8.0'\" $ext/age.control"

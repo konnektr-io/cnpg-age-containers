@@ -75,6 +75,7 @@ jobs:
           tags: |
             type=raw,value=${{ matrix.pg_major }}-${{ matrix.age_version }}-${{ matrix.cnpg_variant }}
             type=raw,value=${{ matrix.pg_major }}-${{ matrix.age_version }},enable=${{ matrix.cnpg_variant == 'standard-trixie' }}
+            type=sha,format=short,prefix=${{ matrix.pg_major }}-${{ matrix.age_version }}-${{ matrix.cnpg_variant }}-
           labels: |
             org.opencontainers.image.title=Apache AGE for CNPG
             org.opencontainers.image.description=PostgreSQL ${{ matrix.pg_major }} with Apache AGE ${{ matrix.age_version }} on CloudNativePG base image (variant ${{ matrix.cnpg_variant }})
@@ -92,6 +93,7 @@ jobs:
           tags: |
             type=raw,value=${{ matrix.pg_major }}-${{ matrix.age_version }}-${{ matrix.cnpg_variant }}
             type=raw,value=${{ matrix.pg_major }}-${{ matrix.age_version }},enable=${{ matrix.cnpg_variant == 'standard-trixie' }}
+            type=sha,format=short,prefix=${{ matrix.pg_major }}-${{ matrix.age_version }}-${{ matrix.cnpg_variant }}-
           labels: |
             org.opencontainers.image.title=Apache AGE + pgvector for CNPG
             org.opencontainers.image.description=PostgreSQL ${{ matrix.pg_major }} with Apache AGE ${{ matrix.age_version }} and pgvector on CloudNativePG base image (variant ${{ matrix.cnpg_variant }})
@@ -108,6 +110,7 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/age-pgvector-postgis
           tags: |
             type=raw,value=${{ matrix.pg_major }}-${{ matrix.age_version }}
+            type=sha,format=short,prefix=${{ matrix.pg_major }}-${{ matrix.age_version }}-
           labels: |
             org.opencontainers.image.title=Apache AGE + pgvector + PostGIS for CNPG
             org.opencontainers.image.description=PostgreSQL ${{ matrix.pg_major }} with Apache AGE ${{ matrix.age_version }}, pgvector, and PostGIS
@@ -124,6 +127,7 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/age-pgvector-timescale
           tags: |
             type=raw,value=${{ matrix.pg_major }}-${{ matrix.age_version }}-${{ matrix.cnpg_variant }}
+            type=sha,format=short,prefix=${{ matrix.pg_major }}-${{ matrix.age_version }}-${{ matrix.cnpg_variant }}-
           labels: |
             org.opencontainers.image.title=Apache AGE + pgvector + TimescaleDB for CNPG
             org.opencontainers.image.description=PostgreSQL ${{ matrix.pg_major }} with Apache AGE ${{ matrix.age_version }}, pgvector, and TimescaleDB
@@ -140,6 +144,7 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/age-pgvector-postgis-timescale
           tags: |
             type=raw,value=${{ matrix.pg_major }}-${{ matrix.age_version }}
+            type=sha,format=short,prefix=${{ matrix.pg_major }}-${{ matrix.age_version }}-
           labels: |
             org.opencontainers.image.title=Apache AGE + pgvector + PostGIS + TimescaleDB for CNPG
             org.opencontainers.image.description=PostgreSQL ${{ matrix.pg_major }} with Apache AGE ${{ matrix.age_version }}, pgvector, PostGIS, and TimescaleDB
