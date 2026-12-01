@@ -83,7 +83,7 @@ Run the update per database that has pgvector (for the Konnektr Graph: the
 application database), as the owner of the extension — the bootstrap superuser
 (`postgres`), not the application user.
 
-### Upgrading the AGE extension after a `pg_upgrade`
+### Upgrading the AGE extension across a `pg_upgrade`
 
 `pg_upgrade` copies `pg_extension` rows verbatim, so a database keeps the `age`
 **extversion** it was created with while the image now carries a newer AGE
@@ -105,32 +105,91 @@ publishes, next to `age.control` and the branch's own install script:
 | `18-1.7.0` | — (upstream publishes none on `release/PG18/1.7.0`) |
 | `18-1.8.0` | `age--1.6.0--1.7.0.sql`, `age--1.7.0--1.8.0.sql`   |
 
-A `1.6.0` database moved onto `18-1.8.0` therefore upgrades in one statement —
-PostgreSQL walks `1.6.0 → 1.7.0 → 1.8.0` inside a single transaction:
-
-```sql
--- as the extension owner (the superuser), per database that has AGE
-SELECT extversion FROM pg_extension WHERE extname = 'age';   -- 1.6.0
-ALTER EXTENSION age UPDATE TO '1.8.0';
-```
-
-`age--1.7.0--1.8.0.sql` also creates AGE's own post-upgrade helpers, which are
-the supported way to remap the OIDs that `pg_upgrade` reassigns:
-
-```sql
-SELECT ag_catalog.age_finish_pg_upgrade();
-```
-
-Run that after the `ALTER EXTENSION`, before relying on any graph: the graph
-catalog stores `ag_graph.namespace` as an OID and Cypher reads that OID
-directly. CNPG's own post-upgrade hook (`psql -f $PGDATA/update_extensions.sql`)
-runs `ALTER EXTENSION ... UPDATE` for every extension in the database, so it
-moves `age` along the same path — the deltas only have to be present, which the
-build-time assertion in the Dockerfiles now guarantees.
-
 Where upstream ships no delta for a row (`16-1.5.0`, `17-1.6.0`, `18-1.7.0`),
 there is no cross-version path on that image by construction; cross-major AGE
 upgrades go through `18-1.8.0`, which carries the whole `1.6.0 → 1.8.0` chain.
+
+#### The sequence (verified 1.6.0 on PG16 → 1.8.0 on PG18)
+
+Shipping the deltas is necessary but not sufficient — `pg_upgrade` also refuses
+the cluster while `ag_graph.namespace` is `regnamespace`:
+
+```
+Checking for reg* data types in user tables   failed check: ...
+Your installation contains one of the reg* data types in user tables.
+```
+
+AGE's `age_prepare_pg_upgrade()` / `age_finish_pg_upgrade()` handle that, but
+they are created by `age--1.7.0--1.8.0.sql` — i.e. only on the **target** image.
+A cluster older than 1.7.0 has to borrow the prepare helper first. It is plain
+`plpgsql` and only touches `ag_graph` / `ag_label` / `ag_graph_namespace_index`,
+all of which have the same shape at 1.6.0, so this works:
+
+```console
+# 1. on the OLD cluster, as the superuser, for every database that has AGE
+#    (extract the three helper functions from the TARGET image's delta)
+$ awk '/^CREATE FUNCTION ag_catalog\.age_(prepare|finish|revert)_pg_upgrade/{p=1} p{print} p&&/^\$function\$;/{p=0}' \
+      /path/to/target/18/extension/age--1.7.0--1.8.0.sql > /tmp/age_pg_upgrade_functions.sql
+$ psql -f /tmp/age_pg_upgrade_functions.sql
+$ psql -c "SELECT ag_catalog.age_prepare_pg_upgrade();"
+$ psql -c "DROP FUNCTION ag_catalog.age_prepare_pg_upgrade(),
+                     ag_catalog.age_finish_pg_upgrade(),
+                     ag_catalog.age_revert_pg_upgrade_changes();"
+```
+
+Dropping them again is not cosmetic: the delta uses `CREATE FUNCTION`, so a
+leftover definition aborts the whole update with
+
+```
+ERROR:  function "age_prepare_pg_upgrade" already exists with same argument types
+CONTEXT:  ... extension script file "age--1.7.0--1.8.0.sql", near line 33
+```
+
+The update is a single transaction, so nothing is half-applied and
+`extversion` stays put — but nothing moves either. What has to survive is the
+*state* prepare leaves behind (`ag_graph.namespace` as `oid` plus the
+`_age_pg_upgrade_backup` table), not the function.
+
+```console
+# 2. run pg_upgrade with the new image (CNPG does this for an in-place major
+#    upgrade); it emits update_extensions.sql containing:
+#        ALTER EXTENSION "age" UPDATE;
+
+# 3. on the NEW cluster
+$ psql -c "SELECT extversion FROM pg_extension WHERE extname = 'age';"  -- 1.6.0, preserved
+$ psql -c "ALTER EXTENSION age UPDATE TO '1.8.0';"   -- walks 1.6.0 → 1.7.0 → 1.8.0
+$ psql -c "SELECT ag_catalog.age_finish_pg_upgrade();"
+```
+
+`age_finish_pg_upgrade()` stays a manual step even though CNPG's post-upgrade
+hook (`psql -f $PGDATA/update_extensions.sql`) already ran the `ALTER
+EXTENSION`: the hook moves the *version*, while the namespace OIDs are remapped
+by name through the backup table, which `pg_upgrade` cannot do. Verified on a
+throwaway cluster: `graphid 16984 → 16403` consistently across `ag_graph` and
+every `ag_label`, vertex/edge counts and properties unchanged, Cypher reads and
+writes working afterwards, `age_match_vle_terminal_edge` gone (the 1.8.0 delta
+drops the retired VLE entry points).
+
+**Prepare before the upgrade, not after.** With the deltas present,
+`ALTER EXTENSION age UPDATE` now *succeeds* on an unprepared cluster instead of
+erroring — which leaves a 1.8.0 catalog holding stale namespace OIDs, a far
+quieter failure than the old "no update path" error. `age_finish_pg_upgrade()`
+refuses to run without the backup table (`Backup table
+public._age_pg_upgrade_backup not found`), which is the tell that prepare was
+skipped.
+
+#### What shipping the deltas does *not* change
+
+Measured on `18-1.8.0`:
+
+| check | result |
+| --- | --- |
+| `pg_available_extension_versions` | only `1.8.0` — the deltas add update *paths*, not installable versions |
+| `CREATE EXTENSION age VERSION '1.6.0'` | still fails (`has no installation script nor update path for version "1.6.0"`) |
+| `default_version` / `CREATE EXTENSION age` | `1.8.0`, unchanged |
+| `ALTER EXTENSION age UPDATE` on a fresh `1.8.0` database | `NOTICE: version "1.8.0" ... already installed` — the CNPG hook stays a no-op |
+| image contents | still exactly one `age.so`; the deltas are SQL text, +46,540 bytes |
+| `age--<ver>--y.y.y.sql` placeholder | not shipped, so no bogus `y.y.y` version appears |
 
 ## Image tags
 
