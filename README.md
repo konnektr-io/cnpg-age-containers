@@ -122,10 +122,11 @@ the cluster. These are the immutable builds the update-path fix produced:
 | `age-pgvector` 18-1.8.0-standard-trixie | `18-1.8.0-standard-trixie-6a4f645` | `sha256:8b4e3ddb…` | `1.6.0→1.7.0`, `1.7.0→1.8.0` |
 | `age-pgvector` 16-1.6.0-standard-trixie | `16-1.6.0-standard-trixie-6a4f645` | `sha256:db041d10…` | `1.5.0→1.6.0` |
 
-The canonical tags resolve to those same images today, but they are re-pushed by
-every build of `main`, so they cannot serve as the record of what a rollout ran on.
-Resolve the newest `<row>-<short-sha>` tag for your own rollout instead of reusing a
-digest from this table.
+The canonical tags cannot serve as that record: they are re-pushed by **every** build
+of `main` — a docs-only commit is enough — so one tag names a different image after each
+merge; two builds of this very repo today (`-6a4f645`, `-52a9191`) name different digests
+for the same rows. Only the immutable tags above are a fixed reference. Resolve the newest
+`<row>-<short-sha>` tag for your own rollout instead of reusing a digest from this table.
 
 #### The sequence (verified 1.6.0 on PG16 → 1.8.0 on PG18)
 
