@@ -109,6 +109,24 @@ Where upstream ships no delta for a row (`16-1.5.0`, `17-1.6.0`, `18-1.7.0`),
 there is no cross-version path on that image by construction; cross-major AGE
 upgrades go through `18-1.8.0`, which carries the whole `1.6.0 → 1.8.0` chain.
 
+**Verify per digest, not per tag.** A cluster keeps running the image its digest
+names, so an older `16-1.6.0-standard-trixie` build does not gain
+`age--1.5.0--1.6.0.sql` by the tag moving underneath it — the rebuild has to reach
+the cluster. These are the immutable builds the update-path fix produced:
+
+| Image row | Immutable tag | Digest | Update-path scripts |
+| --------- | ------------- | ------ | ------------------- |
+| `age` 18-1.8.0-standard-trixie | `18-1.8.0-standard-trixie-6a4f645` | `sha256:26b10200…` | `1.6.0→1.7.0`, `1.7.0→1.8.0` |
+| `age` 18-1.8.0-standard-trixie | `18-1.8.0-standard-trixie-f020bf8` | `sha256:561bdfe4…` | the same two deltas |
+| `age` 16-1.6.0-standard-trixie | `16-1.6.0-standard-trixie-6a4f645` | `sha256:76b2a0c5…` | `1.5.0→1.6.0` |
+| `age-pgvector` 18-1.8.0-standard-trixie | `18-1.8.0-standard-trixie-6a4f645` | `sha256:8b4e3ddb…` | `1.6.0→1.7.0`, `1.7.0→1.8.0` |
+| `age-pgvector` 16-1.6.0-standard-trixie | `16-1.6.0-standard-trixie-6a4f645` | `sha256:db041d10…` | `1.5.0→1.6.0` |
+
+The canonical tags resolve to those same images today, but they are re-pushed by
+every build of `main`, so they cannot serve as the record of what a rollout ran on.
+Resolve the newest `<row>-<short-sha>` tag for your own rollout instead of reusing a
+digest from this table.
+
 #### The sequence (verified 1.6.0 on PG16 → 1.8.0 on PG18)
 
 Shipping the deltas is necessary but not sufficient — `pg_upgrade` also refuses
