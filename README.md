@@ -198,6 +198,105 @@ refuses to run without the backup table (`Backup table
 public._age_pg_upgrade_backup not found`), which is the tell that prepare was
 skipped.
 
+#### If the upgraded cluster will not start: `could not locate a valid checkpoint record`
+
+The upgrade job can finish `Complete` and still leave a data directory the
+instance cannot start. The instance crash-loops, the cluster sits in `Waiting for
+the instances to become active`, and nothing recovers on its own:
+
+```
+could not read from WAL segment 0000000100000000000000C8, LSN 0/C8000000, offset 0: read 0 of 8192
+invalid checkpoint record
+PANIC:  could not locate a valid checkpoint record at 0/C8000028
+startup process (PID 28) was terminated by signal 6: Aborted
+```
+
+`pg_controldata` then reports a cleanly shut-down cluster whose checkpoint sits in
+a segment that is zero bytes:
+
+```
+Database cluster state:               shut down
+Latest checkpoint location:           0/C8000028
+Latest checkpoint's REDO WAL file:    0000000100000000000000C8
+
+pg_wal/0000000100000000000000C8          0
+```
+
+Read that as **the control file is complete and the WAL is not**. `shut down`
+means no crash recovery is attempted: the server goes straight to the checkpoint
+record the control file names, reads that segment from offset 0, gets EOF, and
+PANICs. Two details identify the state:
+
+- `read 0 of 8192, offset 0` is EOF at the very start of the segment — the file is
+  empty, not corrupt-but-populated (which fails differently).
+- a checkpoint location ending in `0028` (40 bytes into the segment) is where
+  `pg_resetwal` places the checkpoint it generates, so the control file is
+  `pg_resetwal`'s own output rather than a checkpoint written by a running server.
+
+**This is not AGE and not the upgrade script.** Reproduced on
+`age-pgvector:18-1.8.0-standard-trixie-6a4f645` (`sha256:8b4e3ddb…`, PG 18.7): a
+fresh `initdb`, one table with 1000 rows, `pg_ctl stop -m fast`, then
+`truncate -s 0` on the segment `pg_controldata` named — the four lines above came
+back verbatim, with `0/1C38638` in place of `0/C8000028`. Nothing else has to have
+gone wrong.
+
+Where the loss comes from, in this flow:
+
+- **`pg_resetwal` itself, at the end of `pg_upgrade`.** The last thing `pg_upgrade`
+  does is set the new cluster's next XID / OID / epoch, by running `pg_resetwal -f`
+  five times (`-u`, `-x`, `-e`, `-c`, `-O`/`-m`, and finally
+  `-l 00000001<nextxlogfile+8>` for "Resetting WAL archives"). Each run commits
+  `state = DB_SHUTDOWNED` with the checkpoint pointed one segment past the newest
+  existing one — **fsynced** — then deletes every WAL segment (and its
+  `archive_status`), and only then creates that one segment: long page header, the
+  checkpoint record at offset 40, a zero fill to the full segment size, `fsync` of
+  the file, and **no `fsync` of the `pg_wal` directory**. The control file is
+  durable before the segment it names exists, so that segment's durability is the
+  only thing holding the pair together. The order is identical on PG 16, 17 and 18,
+  so this is not a regression in the target major.
+- **A storage layer that loses the newest fsynced file.** Anything dropping the
+  writes of a just-created 16 MB segment while the (separate, 8 KB, fsynced first)
+  control file survives produces the identical signature: a node eviction in a
+  memory-pressure window, or a volume whose caching mode does not honour `fsync`.
+  Empty WAL files and this same PANIC are a known symptom of such storage outside
+  `pg_upgrade` too (cloudnative-pg#3680).
+
+**Recovery: `pg_resetwal -f`, not a restore.** Everything `pg_upgrade` moved was
+fsynced; what is missing is only the WAL written afterwards, which holds no user
+data. Free the directory without deleting the PVC (hibernation keeps the PVCs —
+do not scale the cluster, it has no zero-instance state), then run the reset from a
+helper pod on the instance's node:
+
+```bash
+kubectl annotate cluster <cluster-name> --overwrite cnpg.io/hibernation=on
+# helper pod: imageName of the SAME major, runAsUser/runAsGroup 26, fsGroup 26,
+#             the instance's PVC mounted (e.g. at /pgdata)
+
+# the PG binaries are not on PATH in these images — use the target major's dir
+/usr/lib/postgresql/18/bin/pg_resetwal -f -D /pgdata
+# -> Write-ahead log reset   (checkpoint moves to the start of the next segment)
+
+kubectl annotate cluster <cluster-name> --overwrite cnpg.io/hibernation=off
+```
+
+Measured on the repro above: `pg_resetwal -f` moved the checkpoint
+`0/1C38638 → 0/2000028` (start of the next segment, offset 40 again), the server
+started, and both databases and all 1000 rows were intact.
+
+Then finish the AGE upgrade as usual — `ALTER EXTENSION age UPDATE TO '<target>'`
+and `SELECT ag_catalog.age_finish_pg_upgrade()` — and compare `ag_graph` /
+`ag_label` and vertex/edge counts against the pre-upgrade baseline.
+
+**CNPG will not repair or roll back this state.** Once
+`status.pgDataImageInfo.majorVersion` is the new major, the operator sees no major
+upgrade to run, and `MajorUpgradeRollback` only fires when the *requested* major
+drops back — which would have nothing to start from anyway, because link-mode
+`pg_upgrade` has already emptied the source major's directory. Keep the source
+major in the `ClusterImageCatalog` only until the switch-over, treat the window
+between the job finishing and the first healthy start as the point of no return,
+and take a base backup before switching majors so a rollback is a restore rather
+than a directory that no longer exists.
+
 #### What shipping the deltas does *not* change
 
 Measured on `18-1.8.0`:
